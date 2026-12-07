@@ -357,3 +357,6 @@ button.cd:hover{background:var(--row-hover)}
  .selbox .f.t{text-align:left}.selbox .f.t b{padding:2px 0;font-size:16px}
  .selbox .add{height:46px;font-size:15px}
 }
+
+.entry select{margin-top:6px;max-width:100%}
+.entry .price{width:96px}

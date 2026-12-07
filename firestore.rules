@@ -72,6 +72,14 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    // Stock take spot checks. Anyone with Facility or Inventory access can count; only administrators can approve.
+    match /stocktakes/{id} {
+      allow read: if isWorker();
+      allow create, update: if (can('facility') || can('inv')) && request.resource.data.status is string
+        && (request.resource.data.status != 'approved' || isAdmin());
+      allow delete: if false;
+    }
+
     // Everything else is closed until it is deliberately opened.
     match /{document=**} {
       allow read, write: if false;

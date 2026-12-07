@@ -259,6 +259,9 @@ const cloud=(function(){
     watchFacility(cb){
       return db.doc("meta/facility").onSnapshot(s=>{if(s.exists)cb(s.data());},()=>{});
     },
-    saveFacility(f){return db.doc("meta/facility").set(f);}
+    saveFacility(f){return db.doc("meta/facility").set(f);},
+    /* stock take (spot check) sessions, shared by every device */
+    watchTakes(cb,onErr){return db.collection("stocktakes").onSnapshot(s=>cb(s.docs.map(d=>d.data()).sort((a,b)=>(+b.id||0)-(+a.id||0))),e=>{if(onErr)onErr(e);});},
+    saveTake(t){return db.collection("stocktakes").doc(String(t.id)).set(JSON.parse(JSON.stringify(t)));}
   };
 })();

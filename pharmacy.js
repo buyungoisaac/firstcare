@@ -426,13 +426,13 @@ function home(){
   return `<h1>Home</h1>${msg()}<div class="home">${tiles}</div>`;
 }
 function facility(){
-  const tab=state.facTab==="balance"?"balance":"details";
-  return `<h1>Facility</h1>${msg()}<div class="tabs" role="tablist">${[["details","Details"],["balance","Balance sheet"]].map(([k,l])=>`<button class="btn ${tab===k?"btn-primary":"btn-secondary"}" role="tab" aria-selected="${tab===k}" data-ft="${k}" type="button">${l}</button>`).join("")}</div>`+(tab==="balance"?balanceTab():facilityDetails());
+  const tab=["balance","stock","export"].includes(state.facTab)?state.facTab:"details";
+  return `<h1>Facility</h1>${msg()}<div class="tabs" role="tablist">${[["details","Details"],["balance","Balance sheet"],["stock","Stock take"],["export","Export"]].map(([k,l])=>`<button class="btn ${tab===k?"btn-primary":"btn-secondary"}" role="tab" aria-selected="${tab===k}" data-ft="${k}" type="button">${l}</button>`).join("")}</div>`+(tab==="balance"?balanceTab():tab==="stock"?stockTab():tab==="export"?exportTab():facilityDetails());
 }
 function bsRow(label,val,o){o=o||{};return `<div class="bsr${o.t?" t":""}"><span>${label}${o.note?`<small>${o.note}</small>`:""}</span><b${val<0?' class="neg"':""}>${money(val)}</b></div>`;}
 function balanceTab(){
   const S=state.sales,sales=S.reduce((a,x)=>a+x.total,0),collected=S.reduce((a,x)=>a+saleCash(x),0),owed=owedTotal(),cogs=S.reduce((a,x)=>a+saleCost(x),0);
-  const exp=state.expenses.reduce((a,e)=>a+e.amt,0),rxc=state.rxCost,gross=sales-cogs,net=gross-exp-rxc;
+  const exp=state.expenses.reduce((a,e)=>a+e.amt,0),rxc=state.rxCost,sl=takeLoss(),gross=sales-cogs,net=gross-exp-rxc-sl;
   const cash=collected-exp,invGood=state.meds.filter(m=>m.exp>TODAY).reduce((a,m)=>a+m.qty*m.cost,0),invExp=state.meds.filter(m=>m.exp<=TODAY).reduce((a,m)=>a+m.qty*m.cost,0),inv=invGood+invExp;
   const retail=state.meds.filter(m=>m.exp>TODAY).reduce((a,m)=>a+m.qty*m.sell,0);
   const prepaid=prepaidTotal(),assets=cash+owed+inv,cap=assets-prepaid-net,credit=S.filter(x=>x.debt).reduce((a,x)=>a+x.total,0);
@@ -454,6 +454,7 @@ function balanceTab(){
    ${bsRow("Gross profit",gross,{t:1})}
    ${bsRow("Less expenses",-exp)}
    ${rxc?bsRow("Less medicine given out on prescription",-rxc,{note:"At cost. Prescriptions are not billed in this app."}):""}
+   ${sl?bsRow(sl>0?"Less stock lost in stock takes":"Plus stock found in stock takes",-sl,{note:"Differences approved in spot checks, at cost."}):""}
    ${bsRow("Net profit",net,{t:1})}
    ${prepaid>0?bsRow("Owed to customers",prepaid,{note:"Credit balances: customers who paid more than they owed. See Ledger."}):""}
    ${bsRow("Stock and capital put in",cap,{note:"Balancing figure: your opening stock and any stock or money added"})}
@@ -471,6 +472,122 @@ function balanceTab(){
    ${exs.length?exs.map(e=>`<div class="entry"><div><b>${esc(e.desc)}</b><small>${esc(e.cat)}, ${esc(e.date)}${e.by?", "+esc(e.by):""}</small></div><div><b>${money(e.amt)}</b> <button class="btn btn-secondary btn-sm" data-exdel="${e.id}" type="button" aria-label="Delete expense ${esc(e.desc)}">Delete</button></div></div>`).join(""):`<div class="empty">No expenses yet.</div>`}
   </section>`;
 }
+/* ---- Stock take: spot checks of a few batches. Each session is saved in the "stocktakes" collection for every device.
+   Approving applies only the difference (counted minus what the system held when it was counted), so sales made during the count are never overwritten. ---- */
+state.takes=[];state.stf={mode:"random",n:10};
+const STREASONS=["Miscount","Damaged","Expired","Lost or stolen","Received, not recorded","Other"];
+const openTake=()=>state.takes.find(t=>t.status==="open"||t.status==="review");
+const takeLoss=()=>state.takes.filter(t=>t.status==="approved").reduce((a,t)=>a+(+t.loss||0),0);
+const lineVar=l=>l.cnt-l.sys;
+function stockTab(){
+  if(!cloud)return `<p class="hint">Stock takes are saved on the server. Reconnect to use them.</p>`;
+  const t=openTake();
+  return (t?(t.status==="open"?takeCount(t):takeReview(t)):takeStart())+takeHistory();
+}
+function takeStart(){const f=state.stf;
+  return `<section class="card panel"><h2>Start a spot check</h2><p class="hint" style="margin-top:0">Count a few batches instead of the whole shelf. Staff count first without seeing the system quantity.</p>
+  <label for="stmode">Which batches?</label><select id="stmode">${[["random","Random batches"],["value","Highest value at cost"],["exp","Expiring soonest"]].map(([k,l])=>`<option value="${k}"${f.mode===k?" selected":""}>${l}</option>`).join("")}</select>
+  <label for="stn" class="gap">How many batches?</label><input id="stn" type="number" min="1" max="50" inputmode="numeric" value="${f.n}">
+  <button class="btn btn-primary wide gap" data-st="go" type="button">Start spot check</button></section>`;}
+function takeCount(t){const done=t.lines.filter(l=>l.cnt!=null).length;
+  return `<section class="card panel"><h2>Counting (${done} of ${t.lines.length} entered)</h2><p class="hint" style="margin-top:0">Started ${esc(t.created.slice(0,10))} by ${esc(t.by)}. Enter what is physically on the shelf for each batch.</p>
+  ${t.lines.map((l,i)=>`<div class="entry"><div><b>${esc(l.name)}</b><small>Expires ${esc(l.exp)}</small></div><div><input class="price" type="number" min="0" inputmode="numeric" data-stc="${i}" aria-label="Counted quantity of ${esc(l.name)}" placeholder="Qty" value="${l.cnt==null?"":l.cnt}"></div></div>`).join("")}
+  <button class="btn btn-primary wide gap" data-st="sub" type="button">Submit for review</button>
+  <button class="btn btn-secondary wide gap" data-st="cancel" type="button">Cancel this spot check</button></section>`;}
+function takeReview(t){const adm=isAdmin();let net=0,n=0;
+  const rows=t.lines.map((l,i)=>{const v=lineVar(l);net+=v*l.cost;if(v)n++;
+    return `<div class="entry"><div><b>${esc(l.name)}</b><small>Expires ${esc(l.exp)}. System ${l.sys}, counted ${l.cnt}</small>${v&&adm?`<select data-str="${i}" aria-label="Reason for ${esc(l.name)}"><option value="">Reason&hellip;</option>${STREASONS.map(r=>`<option${l.reason===r?" selected":""}>${r}</option>`).join("")}</select>`:v&&l.reason?`<small>${esc(l.reason)}</small>`:""}</div><div><b${v<0?' class="neg"':""}>${v>0?"+":""}${v}</b><small>${money(v*l.cost)}</small></div></div>`;}).join("");
+  return `<section class="card panel"><h2>Review (${n} difference${n===1?"":"s"})</h2><p class="hint" style="margin-top:0">Net ${money(net)} at cost. Approving corrects the stock by the difference and records it in the balance sheet.</p>${rows}
+  ${adm?`<button class="btn btn-primary wide gap" data-st="approve" type="button">Approve and adjust stock</button><button class="btn btn-secondary wide gap" data-st="recount" type="button">Recount</button>`:`<p class="hint" role="status">Waiting for an administrator to approve.</p>`}
+  <button class="btn btn-secondary wide gap" data-st="cancel" type="button">Cancel this spot check</button></section>`;}
+function takeHistory(){const h=state.takes.filter(t=>t.status==="approved").slice(0,10);
+  return `<section class="card panel"><h2>Past spot checks</h2>${h.length?h.map(t=>{const d=t.lines.filter(l=>l.cnt!==l.sys);return `<div class="entry"><div><b>${esc(t.created.slice(0,10))}</b><small>${t.lines.length} checked, ${d.length} difference${d.length===1?"":"s"}. Approved by ${esc(t.approvedBy||"")}${d.length?". "+d.map(l=>esc(l.name)+" "+(l.cnt>l.sys?"+":"")+(l.cnt-l.sys)+(l.reason?" ("+esc(l.reason)+")":"")).join(", "):""}</small></div><div><b${t.loss>0?' class="neg"':""}>${money(-(t.loss||0)+0)}</b></div></div>`;}).join(""):`<div class="empty">No spot checks yet.</div>`}</section>`;}
+const takeSave=t=>cloud.saveTake(t).catch(()=>{state.msg={t:"Could not save to the server. Check the connection and try again.",err:1};render();});
+const takeErr=m=>{state.msg={t:m,err:1};render();};
+document.getElementById("main").addEventListener("click",e=>{
+  const b=e.target.closest("[data-st]");if(!b||!cloud)return;
+  const a=b.dataset.st,t=openTake(),me=(state.team.find(w=>w.id===state.user)||{}).name||"";
+  if(a==="go"){
+    if(t)return;
+    const f=state.stf;let c=state.meds.filter(m=>m.qty>0);
+    if(!c.length)return takeErr("There is no stock to count yet.");
+    if(f.mode==="value")c.sort((x,y)=>y.qty*y.cost-x.qty*x.cost);
+    else if(f.mode==="exp")c.sort(byExp);
+    else for(let i=c.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[c[i],c[j]]=[c[j],c[i]];}
+    c=c.slice(0,f.n);
+    const nt={id:String(Date.now()),status:"open",created:new Date().toISOString(),by:me,mode:f.mode,lines:c.map(m=>({bid:m.id,name:m.name,exp:m.exp,cost:m.cost,sys:null,cnt:null,reason:""}))};
+    state.takes.unshift(nt);takeSave(nt);state.msg=null;render();
+  }else if(!t)return;
+  else if(a==="sub"){
+    if(t.lines.some(l=>l.cnt==null))return takeErr("Enter a count for every batch first.");
+    t.status="review";t.submittedBy=me;takeSave(t);state.msg=null;render();
+  }else if(a==="recount"){t.status="open";takeSave(t);state.msg=null;render();
+  }else if(a==="cancel"){
+    if(!confirm("Cancel this spot check? The counts entered so far are discarded."))return;
+    t.status="cancelled";takeSave(t);state.msg={t:"Spot check cancelled."};render();
+  }else if(a==="approve"){
+    if(!isAdmin())return;
+    if(t.lines.some(l=>lineVar(l)&&!l.reason))return takeErr("Choose a reason for every difference.");
+    let loss=0;
+    t.lines.forEach(l=>{const v=lineVar(l),m=state.meds.find(x=>x.id===l.bid);loss-=v*l.cost;if(v&&m)m.qty=Math.max(0,m.qty+v);});
+    t.status="approved";t.approvedBy=me;t.approvedAt=new Date().toISOString();t.loss=loss;
+    takeSave(t);state.msg={t:"Spot check approved. Stock has been corrected."};render();
+  }
+});
+document.getElementById("main").addEventListener("change",e=>{
+  const el=e.target,t=openTake();
+  if(el.id==="stmode"){state.stf.mode=el.value;return;}
+  if(el.id==="stn"){state.stf.n=Math.max(1,Math.min(50,Math.floor(+el.value)||10));el.value=state.stf.n;return;}
+  if(!t||!cloud)return;
+  if(el.dataset.stc!=null){
+    const l=t.lines[+el.dataset.stc],v=el.value.trim(),m=state.meds.find(x=>x.id===l.bid);
+    if(v===""||!(+v>=0)){l.cnt=null;l.sys=null;}else{l.cnt=Math.floor(+v);l.sys=m?m.qty:0;}
+    takeSave(t);
+  }else if(el.dataset.str!=null){t.lines[+el.dataset.str].reason=el.value;takeSave(t);}
+});
+/* ---- Export: inventory, sales and debts as CSV files (open in Excel or Google Sheets) ---- */
+state.exr={from:"",to:""};
+function downloadCsv(name,rows){
+  const url=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(csvCell).join(",")).join("\r\n")],{type:"text/csv;charset=utf-8"}));
+  const a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+}
+const exDate=ts=>ts?ymd(new Date(ts)):"",exTime=ts=>ts?new Date(ts).toLocaleTimeString("en-GB"):"";
+function exportTab(){const r=state.exr;
+  return `<section class="card panel"><h2>Export to CSV</h2><p class="hint" style="margin-top:0">Files open in Excel or Google Sheets. They contain your prices, sales and customer names, so keep them safe.</p>
+  <h2 style="margin-top:14px">Inventory</h2><p class="hint" style="margin-top:0">Every batch: quantity, prices, expiry and stock value at cost.</p>
+  <button class="btn btn-primary wide" data-ex="inv" type="button">Download inventory CSV</button></section>
+  <section class="card panel"><h2>Sales</h2><p class="hint" style="margin-top:0">One row per item sold, with the receipt date and time. Leave the dates empty for all sales.</p>
+  <div class="grid2"><div><label for="exf">From</label><input id="exf" type="date" value="${esc(r.from)}"></div><div><label for="ext">To</label><input id="ext" type="date" value="${esc(r.to)}"></div></div>
+  <button class="btn btn-primary wide gap" data-ex="sales" type="button">Download sales CSV</button></section>
+  <section class="card panel"><h2>Debts</h2><p class="hint" style="margin-top:0">Credit receipts that are still owing, with the customer, sale date and pay-by date.</p>
+  <button class="btn btn-primary wide" data-ex="debts" type="button">Download debts CSV</button></section>`;}
+document.getElementById("main").addEventListener("click",e=>{
+  const b=e.target.closest("[data-ex]");if(!b)return;
+  const a=b.dataset.ex,day=ymd(new Date()),fail=m=>{state.msg={t:m,err:1};render();},done=n=>{state.msg={t:"Downloaded "+n+"."};render();};
+  if(a==="inv"){
+    const rows=[["Product","Batch","Quantity","Reorder level","Cost price","Selling price","Expiry","Stock value at cost","Status"]];
+    [...state.meds].sort((x,y)=>keyOf(x.name)<keyOf(y.name)?-1:keyOf(x.name)>keyOf(y.name)?1:byExp(x,y)).forEach(m=>rows.push([m.name,m.id,m.qty,m.min,m.cost,m.sell,m.exp,m.qty*m.cost,m.exp<=TODAY?"Expired":m.qty<=m.min?"Low":"In stock"]));
+    if(rows.length<2)return fail("There is no inventory to export yet.");
+    downloadCsv("inventory-"+day+".csv",rows);done("inventory-"+day+".csv");
+  }else if(a==="sales"){
+    const f=document.getElementById("exf").value,t=document.getElementById("ext").value;state.exr={from:f,to:t};
+    if(f&&t&&f>t)return fail("The From date is after the To date.");
+    const rows=[["Receipt","Date","Time","Cashier","Payment method","Item","Quantity","Unit price","Line total","Unit cost","Receipt total","Customer (credit)","Paid so far","Balance owed","Status"]];
+    let n=0;
+    [...state.sales].sort((x,y)=>(x.ts||0)-(y.ts||0)||x.id-y.id).forEach(s=>{
+      const d=exDate(s.ts);if((f&&d<f)||(t&&d>t))return;n++;
+      const st=!s.debt?"Paid":saleOwed(s)<=0?"Paid (was credit)":salePaid(s)>0?"Part paid":"On credit";
+      s.lines.forEach(l=>rows.push([s.id,d,exTime(s.ts),s.cashier||"",s.method,l.name,l.qty,l.price,l.qty*l.price,l.cost||0,s.total,s.debt?s.debt.customer:"",salePaid(s),saleOwed(s),st]));
+    });
+    if(!n)return fail("There are no sales in that date range.");
+    const nm="sales-"+(f||"start")+"-to-"+(t||day)+".csv";downloadCsv(nm,rows);done(nm);
+  }else if(a==="debts"){
+    const rows=[["Customer","Phone","Receipt","Sale date","Pay by","Receipt total","Paid so far","Balance owed"]];
+    [...state.sales].filter(s=>s.debt&&saleOwed(s)>0).sort((x,y)=>keyOf(x.debt.customer)<keyOf(y.debt.customer)?-1:keyOf(x.debt.customer)>keyOf(y.debt.customer)?1:(x.ts||0)-(y.ts||0)).forEach(s=>rows.push([s.debt.customer,s.debt.phone||"",s.id,exDate(s.ts),s.debt.due||"",s.total,salePaid(s),saleOwed(s)]));
+    if(rows.length<2)return fail("No debts are owing right now.");
+    downloadCsv("debts-"+day+".csv",rows);done("debts-"+day+".csv");
+  }
+});
 function facilityDetails(){
   if(!state.draft)state.draft={...state.facility};
   const d=state.draft;
@@ -1143,7 +1260,7 @@ document.getElementById("main").addEventListener("change",e=>{
 const LASTKEY="pharmacy-lastname";
 const lastName=()=>{try{return localStorage.getItem(LASTKEY)||"";}catch(e){return "";}};
 const setLastName=n=>{try{localStorage.setItem(LASTKEY,n);}catch(e){}};
-let unsubTeam=null,busy=false,setupDone=false;
+let unsubTakes=null,unsubTeam=null,busy=false,setupDone=false;
 const normFac=f=>({name:typeof f.name==="string"&&f.name.trim()?f.name.trim():state.facility.name,logo:typeof f.logo==="string"&&f.logo.startsWith("data:image/")?f.logo:"",phone:typeof f.phone==="string"?f.phone:"",footer:typeof f.footer==="string"?f.footer:state.facility.footer,showCashier:f.showCashier!==false,showChange:f.showChange!==false});
 /* facility name, logo and receipt text are shared by every device */
 if(cloud)cloud.watchFacility(f=>{
@@ -1215,6 +1332,8 @@ async function onSignedIn(w,first){
   state.fails=0;state.user=w.id;state.as=null;state.msg=null;state.rcpt=null;state.draft=null;state.cart=[];state.sel=null;
   state.team=[w];
   if(unsubTeam){unsubTeam();unsubTeam=null;}
+  if(unsubTakes){unsubTakes();unsubTakes=null;}
+  unsubTakes=cloud.watchTakes(list=>{if(!state.user)return;state.takes=list;if(state.view==="facility"&&state.facTab!=="details"&&!typingNow())render();},()=>{});
   if(w.role==="Admin")unsubTeam=cloud.watchTeam(list=>{if(!state.user)return;state.team=list;syncRoster(list);if(state.view==="team"&&!state.rdelAsk&&!state.delAsk)render();},()=>{});
   if(first){state.view="facility";state.msg={t:"Welcome, "+w.name+". You are the administrator. Set your facility name and logo."};}
   else state.view=isMobile()?"home":(Object.keys(VIEWS).find(allowed)||"dash");
@@ -1310,7 +1429,7 @@ document.addEventListener("keydown",e=>{
 document.getElementById("umenu").addEventListener("focusout",e=>{if(e.relatedTarget&&!e.relatedTarget.closest("#umenu"))closeUserMenu(false);});
 applyPharmacyTheme(document.documentElement.dataset.themePref);
 document.getElementById("signout").onclick=()=>{closeUserMenu(false);
-  state.user=null;state.as=null;state.draft=null;state.team=[];if(unsubTeam){unsubTeam();unsubTeam=null;}if(cloud)cloud.logout();hideUser();fillLogin();render();
+  state.user=null;state.as=null;state.draft=null;state.team=[];state.takes=[];if(unsubTakes){unsubTakes();unsubTakes=null;}if(unsubTeam){unsubTeam();unsubTeam=null;}if(cloud)cloud.logout();hideUser();fillLogin();render();
   const lg=document.getElementById("login");lg.style.display="none";void lg.offsetHeight;lg.style.display="";
 };
 checkSetup();
